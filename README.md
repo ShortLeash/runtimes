@@ -13,6 +13,7 @@ Build scripts for the runtimes [Short Leash](https://shortleash.dev) installs, b
 - **PostGIS 3.6** for every PostgreSQL version Short Leash installs, on macOS and Windows x64: the `postgis` and `postgis_topology` modules with GEOS, PROJ, json-c and protobuf-c linked in (and on Windows libxml2, SQLite and GCC's runtime too), the `postgis_tiger_geocoder` extension, PROJ's `proj.db`, and the licences of all of them. Built without raster support (no GDAL).
 - **libwebrtc** for macOS and Windows (both architectures each), built without H.264.
 - **The voice engines** for Short Leash's local dictation, meeting notes and chat: [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) for speech and [llama.cpp](https://github.com/ggml-org/llama.cpp) with its `common` library, each with its own ggml. Static libraries for macOS (Metal on Apple silicon, the CPU on Intel) and DLLs for Windows x64 (CPU variants picked at run time, plus Vulkan).
+- **Rust** stable releases (the current one, mirrored daily, plus those in [`scripts/rust.env`](scripts/rust.env)) for macOS and Windows on both architectures: not built here but mirrored unchanged from static.rust-lang.org in the layout rustup reads, with rustup-init (see [Rust](#rust)).
 - **The models** Short Leash offers for them, in [`models/catalogue.json`](models/catalogue.json): speech models converted and quantized here, and chat models checked here (see [Models](#models)).
 
 Each release holds one version for every platform (`php-8.4.26`, `php-ext-redis-6.3.0`, `ruby-3.4.7`, `pgvector-0.8.7`, `memcached-1.6.45`, `mariadb-11.8.9`, `postgis-3.6.4`, `libwebrtc-0.3.49`, `voice-engines-0.4.0-0.1.160`), except model releases (`models-2026-10-17`), which hold one catalogue. MariaDB and PostGIS releases also hold the complete sources they were built from, with the scripts that build them (`mariadb-11.8.9-sources.tar.gz`, `postgis-3.6.4-sources.tar.gz`), as the GPL asks. Every file has a build attestation, so you can check it came from this repository's workflow:
@@ -61,6 +62,24 @@ Each `voice-engines-<transcribe-cpp-sys>-<llama-cpp-sys-2>` release is named aft
 - `LICENSES/` and `BUILDINFO.json`: the pins, compiler, CMake options and smoke test results.
 
 llama.cpp is built without curl, OpenSSL or subprocesses. The pins live in [`scripts/voice-engines.env`](scripts/voice-engines.env).
+
+## Rust
+
+The [Rust workflow](.github/workflows/rust.yml) mirrors Rust toolchains so Short Leash can install them with rustup from its own server (`RUSTUP_DIST_SERVER`). Each `rust-<version>` release holds, unchanged from static.rust-lang.org:
+
+- `channel-rust-<version>.toml` with its `.sha256` and `.asc`. The manifest must match its SHA-256 and carry a good signature from the Rust release key ([`scripts/rust-key.asc`](scripts/rust-key.asc), fingerprint `108F 6620 5EAE B0AA A8DD 5E1C 85AB 96E6 FA1B E5FE`, checked with `gpgv`).
+- For each host in `rust.env` (Apple silicon and Intel Macs, Windows x64 and Arm64): `rustc`, `cargo` and `rust-std` (rustup's minimal profile), plus `clippy` and `rustfmt`; `rust-std` for `wasm32-unknown-unknown`; and `rust-src` once. Every file is checked against the SHA-256 the signed manifest lists.
+- `rust-<version>.json`: where each file goes under the dist server (`dist/<date>/<file>`), with its SHA-256 and size.
+
+`rustup-<version>` holds rustup-init for each host, checked against a SHA-256 pinned in `rust.env` (static.rust-lang.org publishes a `.sha256` but no signature for it, and the published one must agree).
+
+It runs daily and mirrors the current stable as soon as static.rust-lang.org lists it, plus any version in `RUST_VERSIONS` not released yet; add one there to mirror an older release. A minimal toolchain for one host is about 110 MB of downloads; one release for every host is about 450 MB (22 files), so three releases are about 1.35 GB. crates.io isn't mirrored. Run it on a Mac or Linux with GnuPG installed:
+
+```sh
+scripts/rust_mirror.py mirror 1.100.1 out/ --hosts aarch64-apple-darwin --extra-targets ""
+scripts/rust_mirror.py rustup out/ --hosts aarch64-apple-darwin
+RUSTUP_DIST_SERVER=http://127.0.0.1:8000 …   # after: python3 -m http.server -d out/
+```
 
 ## Models
 
