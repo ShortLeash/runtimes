@@ -1,0 +1,117 @@
+# Mirrors Rust toolchains from static.rust-lang.org, unchanged, and releases
+# them as rust-<version> (and rustup-init as rustup-<version>) with a build
+# attestation. Short Leash's publishing verifies each file against that
+# attestation (--signer-workflow …/rust.yml --source-ref refs/heads/main
+# --deny-self-hosted-runners), puts them on its own server in the layout
+# rustup reads (RUSTUP_DIST_SERVER) and lists each channel manifest's SHA-256
+# in its signed manifest.
+#
+# Nothing is built: scripts/rust_mirror.py checks the channel manifest's
+# signature against the Rust release key (scripts/rust-key.asc, pinned by
+# fingerprint in scripts/rust.env), then every file against the SHA-256 the
+# manifest lists; rustup-init against a SHA-256 pinned in rust.env.
+#
+# Runs daily, mirroring the current stable as soon as it's out, and when
+# rust.env or the script change on main (to add a version, put it in
+# RUST_VERSIONS). A run by hand can name one version to mirror. Only runs on
+# main release anything.
+
+name: Rust
+
+on:
+  schedule:
+    - cron: "47 6 * * *"
+  push:
+    branches: [main]
+    paths:
+      - scripts/rust_mirror.py
+      - scripts/rust.env
+      - scripts/rust-key.asc
+      - .github/workflows/rust.yml
+  workflow_dispatch:
+    inputs:
+      version:
+        description: One stable release to mirror (1.100.1); empty mirrors what isn't released yet
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      tags: ${{ steps.plan.outputs.tags }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version || '' }}
+        run: |
+          set -euo pipefail
+          python3 -m doctest scripts/rust_mirror.py
+          gh release list --limit 1000 --json tagName --jq '.[].tagName' > released.txt
+          if [ -n "$VERSION" ]; then
+            # A version asked for by name is mirrored again, so drop it from what's released.
+            grep -vx "rust-$VERSION" released.txt > released.other || true
+            mv released.other released.txt
+          fi
+          stable="$(python3 scripts/rust_mirror.py stable)"
+          tags="$(python3 scripts/rust_mirror.py pending released.txt --also "$stable" ${VERSION:+--also "$VERSION"})"
+          echo "tags=$(printf '%s\n' $tags | python3 -c 'import json,sys; print(json.dumps([l.strip() for l in sys.stdin if l.strip()]))')" | tee -a "$GITHUB_OUTPUT"
+
+  mirror:
+    needs: plan
+    if: needs.plan.outputs.tags != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        tag: ${{ fromJSON(needs.plan.outputs.tags) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Mirror ${{ matrix.tag }}
+        env:
+          TAG: ${{ matrix.tag }}
+        run: |
+          set -euo pipefail
+          # gpgv checks the channel manifest's signature; the script stops without it.
+          command -v gpgv
+          case "$TAG" in
+            rust-*) python3 scripts/rust_mirror.py mirror "${TAG#rust-}" out ;;
+            rustup-*) python3 scripts/rust_mirror.py rustup out ;;
+          esac
+          python3 scripts/rust_mirror.py assets out release
+          cp LICENSES.md release/
+          ls -la release
+          du -sh release
+      - uses: actions/attest-build-provenance@v4
+        if: github.ref == 'refs/heads/main'
+        with:
+          subject-path: release/*
+      - name: Release
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ matrix.tag }}
+        run: |
+          set -euo pipefail
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release/* --clobber
+          else
+            gh release create "$TAG" --title "$TAG" --latest=false \
+              --notes "Mirrored unchanged from static.rust-lang.org by $run_url, each file checked against the SHA-256 in the channel manifest signed by the Rust release key (rustup-init against a pinned SHA-256). The .json file lists where each file goes under a RUSTUP_DIST_SERVER. Verify a file with: gh attestation verify <file> --repo $GITHUB_REPOSITORY --signer-workflow $GITHUB_REPOSITORY/.github/workflows/rust.yml --source-ref refs/heads/main --deny-self-hosted-runners. Rust is MIT or Apache-2.0; see LICENSES.md." \
+              release/*
+          fi

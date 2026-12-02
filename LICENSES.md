@@ -194,6 +194,10 @@ Two engines, each with its own copy of ggml. Each archive includes the engines' 
 
 The Windows build uses the Vulkan SDK (LunarG) to compile shaders and link against `vulkan-1.dll`; the SDK isn't in the archives, and Short Leash loads the Vulkan loader the system provides.
 
+## Rust
+
+The Rust releases are the Rust project's own files, unchanged: Rust, Cargo, Clippy, rustfmt, the standard library and its source are MIT or Apache-2.0, as each archive's license files say; rustup is MIT or Apache-2.0.
+
 ## Models
 
 The models keep their creators' licences. Each model in a `models-<date>` release has a `NOTICE.txt` with its creators, source and commit, licence, what changed, a disclaimer and the full licence text, from [`models/licenses/`](models/licenses). The catalogue allows only these licences:
