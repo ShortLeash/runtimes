@@ -1,0 +1,170 @@
+# Mirrors Eclipse Temurin JDKs from Adoptium's GitHub releases, unchanged, and
+# releases each as java-<version> (java-21.0.13.1+2) with a build
+# attestation. Short Leash's publishing verifies each file against that
+# attestation (--signer-workflow …/java.yml --source-ref refs/heads/main
+# --deny-self-hosted-runners), puts the files on its own server under java/
+# and lists each JDK's SHA-256 in its signed manifest.
+#
+# Nothing is built: scripts/java_mirror.py takes each JDK archive (and the
+# release's sources tarball, which the GPL asks for) from the GitHub release
+# Adoptium's API names, checks it against the SHA-256 the API lists and the
+# .sha256.txt beside it, and its .sig against Adoptium's key
+# (scripts/adoptium-key.asc, pinned by fingerprint in scripts/java.env).
+#
+# Runs daily, mirroring each offered feature version's newest release once
+# every platform in java.env has it, and when java.env or the script change on
+# main (to add a release, put it in JAVA_RELEASES). A run by hand can name one
+# release: mirrored again, it's checked against its release, which gets only
+# the files it lacks (a file it holds with another digest fails the run). Only
+# runs on main release anything. A release is created as a draft, given every
+# file, then published, and a draft a failed run left is finished by the next.
+
+name: Java
+
+on:
+  schedule:
+    - cron: "37 7 * * *"
+  push:
+    branches: [main]
+    paths:
+      - scripts/java_mirror.py
+      - scripts/java.env
+      - scripts/adoptium-key.asc
+      # java_mirror.py uses its download and signature helpers.
+      - scripts/rust_mirror.py
+      - .github/workflows/java.yml
+  workflow_dispatch:
+    inputs:
+      release:
+        description: One Temurin release to mirror (jdk-21.0.13.1+2), or to check against its release; empty mirrors what isn't released yet
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: java-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      tags: ${{ steps.plan.outputs.tags }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ inputs.release || '' }}
+        run: |
+          set -euo pipefail
+          python3 -m doctest scripts/java_mirror.py
+          also=()
+          for name in $(python3 scripts/java_mirror.py latest); do also+=(--also "$name"); done
+          if [ -n "$RELEASE" ]; then also+=(--also "$RELEASE"); fi
+          # Every tag wanted, then the ones already published left out. A
+          # draft (a run that failed partway) isn't published, so it's
+          # mirrored again and finished; so is a release named by hand,
+          # which is checked against its release.
+          : > none.txt
+          wanted="$(python3 scripts/java_mirror.py pending none.txt "${also[@]+"${also[@]}"}")"
+          tags=()
+          for tag in $wanted; do
+            if [ -n "$RELEASE" ] && [ "$tag" = "java-${RELEASE#jdk-}" ]; then
+              tags+=("$tag")
+            elif [ "$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null || echo missing)" != false ]; then
+              tags+=("$tag")
+            fi
+          done
+          echo "tags=$(printf '%s\n' "${tags[@]+"${tags[@]}"}" | python3 -c 'import json,sys; print(json.dumps([l.strip() for l in sys.stdin if l.strip()]))')" | tee -a "$GITHUB_OUTPUT"
+
+  mirror:
+    needs: plan
+    if: needs.plan.outputs.tags != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        tag: ${{ fromJSON(needs.plan.outputs.tags) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Mirror ${{ matrix.tag }}
+        env:
+          TAG: ${{ matrix.tag }}
+        run: |
+          set -euo pipefail
+          # gpgv checks Adoptium's signatures; the script stops without it.
+          command -v gpgv
+          case "$TAG" in
+            java-*) python3 scripts/java_mirror.py mirror "jdk-${TAG#java-}" out ;;
+            *) echo "Not a Java release: $TAG" >&2; exit 1 ;;
+          esac
+          python3 scripts/java_mirror.py assets out release
+          cp LICENSES.md release/
+          # GitHub takes release assets up to 2 GiB; a JDK is about 200 MB.
+          find release -type f -size +2047M | { if read -r big; then echo "$big is over GitHub's 2 GiB limit for a release asset" >&2; exit 1; fi; }
+          ls -la release
+          du -sh release
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.tag }}
+          path: release/*
+          # Only handed to the release job; the release keeps the files.
+          retention-days: 1
+
+  release:
+    needs: [plan, mirror]
+    if: github.ref == 'refs/heads/main' && needs.mirror.result == 'success'
+    strategy:
+      fail-fast: false
+      matrix:
+        tag: ${{ fromJSON(needs.plan.outputs.tags) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ matrix.tag }}
+          path: release
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: release/*
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ matrix.tag }}
+        run: |
+          set -euo pipefail
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          # Drafts have no tag yet, so look the release up in the list,
+          # which this token sees drafts in.
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+            python3 -c 'import json,os,sys; r=[x for p in json.load(sys.stdin) for x in p if x["tag_name"]==os.environ["TAG"]]; print(json.dumps(r[0] if r else {}))' > release.json
+          if [ "$(cat release.json)" = "{}" ]; then
+            gh release create "$TAG" --draft --title "$TAG" --latest=false \
+              --notes "Eclipse Temurin ${TAG#java-}, mirrored unchanged from Adoptium's GitHub release jdk-${TAG#java-} by $run_url: each JDK archive and the sources tarball checked against the SHA-256 Adoptium's API lists, the .sha256.txt beside it and its .sig from Adoptium's key. The .json file lists each file's platform, SHA-256 and size. Verify a file with: gh attestation verify <file> --repo $GITHUB_REPOSITORY --signer-workflow $GITHUB_REPOSITORY/.github/workflows/java.yml --source-ref refs/heads/main --deny-self-hosted-runners. Temurin is GPL-2.0 with the Classpath Exception; see LICENSES.md."
+            echo '{}' > release.json
+          fi
+          # Only what the release lacks; a file it holds with another digest stops the run.
+          python3 scripts/java_mirror.py missing release release.json > upload.txt
+          while IFS= read -r name; do
+            [ -n "$name" ] && gh release upload "$TAG" "release/$name"
+          done < upload.txt
+          if [ "$(python3 -c 'import json; print(json.load(open("release.json")).get("draft", True))')" != False ]; then
+            gh release edit "$TAG" --draft=false --latest=false
+          fi
