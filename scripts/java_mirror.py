@@ -124,9 +124,13 @@ def asset_url(release: str, name: str) -> str:
 
     >>> asset_url("jdk-21.0.13.1+2", "OpenJDK21U-jdk_aarch64_mac_hotspot_21.0.13.1_2.tar.gz")
     'https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_aarch64_mac_hotspot_21.0.13.1_2.tar.gz'
+    >>> asset_url("jdk-21.0.13.1+2", "OpenJDK17U-jdk_aarch64_mac_hotspot_17.0.21.1_2.tar.gz")
+    Traceback (most recent call last):
+    ...
+    SystemExit: Not a Temurin 21 archive's name: OpenJDK17U-jdk_aarch64_mac_hotspot_17.0.21.1_2.tar.gz
     """
-    if not re.fullmatch(r"OpenJDK[0-9]+U-[A-Za-z0-9][A-Za-z0-9._-]*\.(tar\.gz|zip)", name):
-        raise SystemExit(f"Not a Temurin archive's name: {name}")
+    if not re.fullmatch(rf"OpenJDK{feature(release)}U-[A-Za-z0-9][A-Za-z0-9._-]*\.(tar\.gz|zip)", name):
+        raise SystemExit(f"Not a Temurin {feature(release)} archive's name: {name}")
     tag = urllib.parse.quote(release, safe="")
     return f"{GITHUB}/temurin{feature(release)}-binaries/releases/download/{tag}/{name}"
 
@@ -235,6 +239,30 @@ def files_of(answer: dict, release: str, platforms: list) -> list:
     return out
 
 
+# A .sha256.txt is one line and a .sig a few hundred bytes; anything
+# bigger isn't one.
+SMALL = 64 * 1024
+
+
+def small(path: pathlib.Path) -> None:
+    """Stops when a checksum or signature file is over 64 KB, and removes it.
+
+    >>> import tempfile
+    >>> p = pathlib.Path(tempfile.mkdtemp()) / "x.sig"
+    >>> _ = p.write_bytes(b"s" * 310); small(p)
+    >>> _ = p.write_bytes(b"s" * (SMALL + 1)); small(p)
+    Traceback (most recent call last):
+    ...
+    SystemExit: x.sig is 65537 bytes, too big for a checksum or signature
+    >>> p.exists()
+    False
+    """
+    size = path.stat().st_size
+    if size > SMALL:
+        path.unlink()
+        raise SystemExit(f"{path.name} is {size} bytes, too big for a checksum or signature")
+
+
 def verify_signature(data: pathlib.Path, signature: pathlib.Path, fingerprint: str) -> None:
     """Stops unless gpgv finds a good signature on `data` by Adoptium's key."""
     gpgv = shutil.which("gpgv")
@@ -272,11 +300,13 @@ def mirror(release: str, out: pathlib.Path, platforms: list, env: dict) -> dict:
         name = p["name"]
         print(name, file=sys.stderr)
         fetch(p["checksum_link"], folder / f"{name}.sha256.txt")
+        small(folder / f"{name}.sha256.txt")
         published = published_sha((folder / f"{name}.sha256.txt").read_text(), name)
         if published != p["checksum"]:
             raise SystemExit(f"{name}: its .sha256.txt says {published}, Adoptium's API {p['checksum']}")
         fetch(p["link"], folder / name, p["checksum"])
         fetch(p["signature_link"], folder / f"{name}.sig")
+        small(folder / f"{name}.sig")
         verify_signature(folder / name, folder / f"{name}.sig", env["ADOPTIUM_KEY_FINGERPRINT"])
         for suffix, what in (("", kind), (".sha256.txt", "sha256"), (".sig", "signature")):
             path = f"{feature(release)}/{name}{suffix}"
