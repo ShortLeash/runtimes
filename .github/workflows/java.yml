@@ -64,8 +64,10 @@ jobs:
         run: |
           set -euo pipefail
           python3 -m doctest scripts/java_mirror.py
+          # Assigned first, so a failure to read Adoptium's API fails the run.
+          latest="$(python3 scripts/java_mirror.py latest)"
           also=()
-          for name in $(python3 scripts/java_mirror.py latest); do also+=(--also "$name"); done
+          for name in $latest; do also+=(--also "$name"); done
           if [ -n "$RELEASE" ]; then also+=(--also "$RELEASE"); fi
           # Every tag wanted, then the ones already published left out. A
           # draft (a run that failed partway) isn't published, so it's
