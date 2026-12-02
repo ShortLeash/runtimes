@@ -124,7 +124,9 @@ jobs:
 
   release:
     needs: [plan, mirror]
-    if: github.ref == 'refs/heads/main' && needs.mirror.result == 'success'
+    # Each tag on its own: a tag whose mirror leg failed has no artifact,
+    # so its leg here fails at the download and the others still release.
+    if: github.ref == 'refs/heads/main' && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.tags != '[]'
     strategy:
       fail-fast: false
       matrix:
