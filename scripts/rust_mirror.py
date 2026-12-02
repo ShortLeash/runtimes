@@ -435,6 +435,12 @@ def stable(env: dict) -> str:
     return check_version(manifest["pkg"]["rust"]["version"].split(" ")[0])
 
 
+# Files a run adds that aren't the mirrored files: compared with nothing
+# once a release holds them, so a later change to them never stops a
+# release from being checked again.
+KEPT_ONCE_RELEASED = {"LICENSES.md"}
+
+
 def missing(folder: pathlib.Path, release: dict) -> list:
     """The files in `folder` a release doesn't hold, by name; stops when it
     holds one with another digest (or none).
@@ -452,11 +458,20 @@ def missing(folder: pathlib.Path, release: dict) -> list:
     Traceback (most recent call last):
     ...
     SystemExit: a.json is released with sha256:0000000000000000000000000000000000000000000000000000000000000000, not this run's sha256:ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb
+
+    LICENSES.md is this repository's, copied in by each run, so a release
+    that holds one keeps it, whatever it says now:
+
+    >>> _ = (d / "LICENSES.md").write_text("changed")
+    >>> missing(d, {"assets": [{"name": "LICENSES.md", "digest": "sha256:" + "0" * 64}, {"name": "a.json", "digest": "sha256:" + sha256(d / "a.json")}]})
+    ['b.tar.xz']
     """
     held = {a["name"]: a.get("digest") or "" for a in release.get("assets", [])}
     out = []
     for path in sorted(folder.iterdir()):
         want = "sha256:" + sha256(path)
+        if path.name in KEPT_ONCE_RELEASED and path.name in held:
+            continue
         if path.name not in held:
             out.append(path.name)
         elif held[path.name] != want:

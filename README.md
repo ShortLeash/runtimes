@@ -14,6 +14,7 @@ Build scripts for the runtimes [Short Leash](https://shortleash.dev) installs, b
 - **libwebrtc** for macOS and Windows (both architectures each), built without H.264.
 - **The voice engines** for Short Leash's local dictation, meeting notes and chat: [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) for speech and [llama.cpp](https://github.com/ggml-org/llama.cpp) with its `common` library, each with its own ggml. Static libraries for macOS (Metal on Apple silicon, the CPU on Intel) and DLLs for Windows x64 (CPU variants picked at run time, plus Vulkan).
 - **Rust** stable releases (the current one, mirrored daily, plus those in [`scripts/rust.env`](scripts/rust.env)) for macOS and Windows on both architectures: not built here but mirrored unchanged from static.rust-lang.org in the layout rustup reads, with rustup-init (see [Rust](#rust)).
+- **Java** (Eclipse Temurin) JDKs 25, 21 and 17 (each one's newest release, mirrored daily, plus those in [`scripts/java.env`](scripts/java.env)) for macOS on both architectures and Windows x64: not built here but mirrored unchanged from Adoptium's GitHub releases, with their sources (see [Java](#java)).
 - **The models** Short Leash offers for them, in [`models/catalogue.json`](models/catalogue.json): speech models converted and quantized here, and chat models checked here (see [Models](#models)).
 
 Each release holds one version for every platform (`php-8.4.26`, `php-ext-redis-6.3.0`, `ruby-3.4.7`, `pgvector-0.8.7`, `memcached-1.6.45`, `mariadb-11.8.9`, `postgis-3.6.4`, `libwebrtc-0.3.49`, `voice-engines-0.4.0-0.1.160`), except model releases (`models-2026-10-17`), which hold one catalogue. MariaDB and PostGIS releases also hold the complete sources they were built from, with the scripts that build them (`mariadb-11.8.9-sources.tar.gz`, `postgis-3.6.4-sources.tar.gz`), as the GPL asks. Every file has a build attestation, so you can check it came from this repository's workflow:
@@ -79,6 +80,20 @@ It runs daily and mirrors the current stable as soon as static.rust-lang.org lis
 scripts/rust_mirror.py mirror 1.100.1 out/ --hosts aarch64-apple-darwin --extra-targets ""
 scripts/rust_mirror.py rustup out/ --hosts aarch64-apple-darwin
 RUSTUP_DIST_SERVER=http://127.0.0.1:8000 …   # after: python3 -m http.server -d out/
+```
+
+## Java
+
+The [Java workflow](.github/workflows/java.yml) mirrors Eclipse Temurin JDKs so Short Leash can install Java from its own server. Each `java-<version>` release (`java-21.0.13.1+2`, from Adoptium's `jdk-21.0.13.1+2`) holds, unchanged from that release on GitHub:
+
+- The JDK archive for each platform in `java.env` (Apple silicon and Intel Macs, Windows x64), and the release's sources tarball.
+- Beside each, Adoptium's `.sha256.txt` and `.sig`. Every file must match the SHA-256 Adoptium's API lists and the one in its `.sha256.txt`, and carry a good signature from Adoptium's key ([`scripts/adoptium-key.asc`](scripts/adoptium-key.asc), fingerprint `3B04 D753 C905 0D9A 5D34 3F39 843C 48A5 65F8 F04B`, checked with `gpgv`).
+- `java-<version>.json`: each file's platform, SHA-256 and size.
+
+It runs daily and mirrors the newest release of each feature version in `JAVA_FEATURES` once Adoptium has it for every platform, plus any release in `JAVA_RELEASES` not released yet; add one there to mirror an older release. A release is about 520 to 720 MB (three JDKs of 120 to 205 MB, and 110 to 120 MB of sources), so 25, 21 and 17 are about 1.9 GB. Run it on a Mac or Linux with GnuPG installed:
+
+```sh
+scripts/java_mirror.py mirror jdk-21.0.13.1+2 out/ --platforms mac-aarch64
 ```
 
 ## Models

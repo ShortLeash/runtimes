@@ -198,6 +198,10 @@ The Windows build uses the Vulkan SDK (LunarG) to compile shaders and link again
 
 The Rust releases are the Rust project's own files, unchanged: Rust, Cargo, Clippy, rustfmt, the standard library and its source are MIT or Apache-2.0, as each archive's license files say; rustup is MIT or Apache-2.0.
 
+## Java
+
+The Java releases are Adoptium's Eclipse Temurin files, unchanged: OpenJDK, under the GNU General Public License, version 2, with the Classpath Exception, as each archive's `legal/` folder says. Each `java-<version>` release holds the sources tarball Adoptium publishes for that build (`OpenJDK<feature>U-jdk-sources_<version>.tar.gz`), and Short Leash serves it beside the JDKs.
+
 ## Models
 
 The models keep their creators' licences. Each model in a `models-<date>` release has a `NOTICE.txt` with its creators, source and commit, licence, what changed, a disclaimer and the full licence text, from [`models/licenses/`](models/licenses). The catalogue allows only these licences:
