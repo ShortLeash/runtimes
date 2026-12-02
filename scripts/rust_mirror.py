@@ -8,6 +8,7 @@ Usage:
   python3 scripts/rust_mirror.py assets <out> <assets>
   python3 scripts/rust_mirror.py pending <released tags file>
   python3 scripts/rust_mirror.py stable
+  python3 scripts/rust_mirror.py missing <assets> <release.json>
 
 `mirror` downloads channel-rust-<version>.toml with its .sha256 and .asc,
 checks the manifest against that SHA-256 and its signature against the Rust
@@ -31,6 +32,11 @@ unique in its release (the index's "asset"), for `gh release create`.
 `pending` prints, one per line, the release tags (rust-<version>,
 rustup-<version>) rust.env asks for that aren't in the file of tags given.
 
+`missing` prints the files in <assets> that the release described by
+<release.json> (`gh api` of a release, `{}` when there is none) doesn't
+hold yet, and stops when one it holds has another SHA-256: a release's files
+never change once they're released.
+
 `stable` prints the newest stable release static.rust-lang.org lists, from
 its signed channel-rust-stable.toml, so the daily run mirrors each new stable
 without waiting for rust.env to name it.
@@ -43,6 +49,7 @@ static.rust-lang.org.
 import argparse
 import base64
 import hashlib
+import http.client
 import json
 import os
 import pathlib
@@ -97,7 +104,7 @@ def check_version(version: str) -> str:
     ...
     SystemExit: Not a stable release: 1.99
     """
-    if not re.fullmatch(r"1\.\d+\.\d+", version):
+    if not re.fullmatch(r"1\.[0-9]+\.[0-9]+", version):
         raise SystemExit(f"Not a stable release: {version}")
     return version
 
@@ -119,7 +126,7 @@ def dist_path(url: str) -> str:
     SystemExit: Not a static.rust-lang.org dist URL: https://static.rust-lang.org/dist/2026-11-27/../x.tar.xz
     """
     m = re.fullmatch(
-        re.escape(UPSTREAM) + r"/(dist/\d{4}-\d{2}-\d{2}/[A-Za-z0-9][A-Za-z0-9._+-]*\.tar\.xz)", url
+        re.escape(UPSTREAM) + r"/(dist/[0-9]{4}-[0-9]{2}-[0-9]{2}/[A-Za-z0-9][A-Za-z0-9._+-]*\.tar\.xz)", url
     )
     if not m or ".." in m.group(1):
         raise SystemExit(f"Not a static.rust-lang.org dist URL: {url}")
@@ -201,13 +208,24 @@ def dearmor(text: str) -> bytes:
 
 def valid_signer(status: str) -> str | None:
     """The primary key fingerprint gpgv's status output says made a good
-    signature (VALIDSIG's last field), or None.
+    signature (VALIDSIG's last field), or None. It must also say GOODSIG,
+    and never that the key or signature expired or the key was revoked.
 
-    >>> valid_signer("[GNUPG:] GOODSIG 85AB96E6FA1BE5FE Rust\\n[GNUPG:] VALIDSIG 108F66205EAEB0AAA8DD5E1C85AB96E6FA1BE5FE 2026-11-27 1 0 4 0 1 10 00 108F66205EAEB0AAA8DD5E1C85AB96E6FA1BE5FE\\n")
+    >>> good = "[GNUPG:] GOODSIG 85AB96E6FA1BE5FE Rust\\n[GNUPG:] VALIDSIG 108F66205EAEB0AAA8DD5E1C85AB96E6FA1BE5FE 2026-11-27 1 0 4 0 1 10 00 108F66205EAEB0AAA8DD5E1C85AB96E6FA1BE5FE\\n"
+    >>> valid_signer(good)
     '108F66205EAEB0AAA8DD5E1C85AB96E6FA1BE5FE'
     >>> valid_signer("[GNUPG:] BADSIG 85AB96E6FA1BE5FE Rust\\n") is None
     True
+    >>> valid_signer(good.replace("GOODSIG", "EXPKEYSIG")) is None
+    True
+    >>> valid_signer(good + "[GNUPG:] REVKEYSIG 85AB96E6FA1BE5FE Rust\\n") is None
+    True
+    >>> valid_signer(good + "[GNUPG:] EXPSIG 85AB96E6FA1BE5FE Rust\\n") is None
+    True
     """
+    kinds = {line.split()[1] for line in status.splitlines() if line.startswith("[GNUPG:] ") and len(line.split()) > 1}
+    if "GOODSIG" not in kinds or kinds & {"EXPKEYSIG", "REVKEYSIG", "EXPSIG", "BADSIG", "ERRSIG"}:
+        return None
     for line in status.splitlines():
         parts = line.split()
         if parts[:2] == ["[GNUPG:]", "VALIDSIG"] and len(parts) >= 3:
@@ -260,7 +278,7 @@ def fetch(url: str, dest: pathlib.Path, want: str | None = None) -> None:
             with urllib.request.urlopen(request, timeout=60) as response, partial.open("wb") as out:
                 shutil.copyfileobj(response, out, 1 << 20)
             break
-        except OSError as e:
+        except (OSError, http.client.HTTPException) as e:
             if attempt == 3:
                 raise SystemExit(f"{url}: {e}")
             time.sleep(5 * (attempt + 1))
@@ -353,6 +371,8 @@ def pin_key(host: str) -> str:
 
 def rustup(out: pathlib.Path, hosts: list, env: dict) -> dict:
     version = env["RUSTUP_VERSION"]
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+        raise SystemExit(f"RUSTUP_VERSION isn't a release: {version}")
     files = []
     for host in hosts:
         pinned = env.get(pin_key(host))
@@ -415,6 +435,35 @@ def stable(env: dict) -> str:
     return check_version(manifest["pkg"]["rust"]["version"].split(" ")[0])
 
 
+def missing(folder: pathlib.Path, release: dict) -> list:
+    """The files in `folder` a release doesn't hold, by name; stops when it
+    holds one with another digest (or none).
+
+    >>> import tempfile
+    >>> d = pathlib.Path(tempfile.mkdtemp())
+    >>> _ = (d / "a.json").write_text("a"); _ = (d / "b.tar.xz").write_text("b")
+    >>> missing(d, {})
+    ['a.json', 'b.tar.xz']
+    >>> held = {"assets": [{"name": "a.json", "digest": "sha256:" + sha256(d / "a.json")}]}
+    >>> missing(d, held)
+    ['b.tar.xz']
+    >>> held["assets"][0]["digest"] = "sha256:" + "0" * 64
+    >>> missing(d, held)
+    Traceback (most recent call last):
+    ...
+    SystemExit: a.json is released with sha256:0000000000000000000000000000000000000000000000000000000000000000, not this run's sha256:ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb
+    """
+    held = {a["name"]: a.get("digest") or "" for a in release.get("assets", [])}
+    out = []
+    for path in sorted(folder.iterdir()):
+        want = "sha256:" + sha256(path)
+        if path.name not in held:
+            out.append(path.name)
+        elif held[path.name] != want:
+            raise SystemExit(f"{path.name} is released with {held[path.name] or 'no digest'}, not this run's {want}")
+    return out
+
+
 def main() -> None:
     env = read_env(HERE / "rust.env")
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -435,6 +484,9 @@ def main() -> None:
     p.add_argument("released", type=pathlib.Path)
     p.add_argument("--also", action="append", default=[], help="another version to mirror (the current stable)")
     sub.add_parser("stable")
+    mi = sub.add_parser("missing")
+    mi.add_argument("folder", type=pathlib.Path)
+    mi.add_argument("release", type=pathlib.Path)
     args = parser.parse_args()
     if args.command == "mirror":
         hosts = list_of(args.hosts, env["RUST_HOSTS"])
@@ -445,6 +497,8 @@ def main() -> None:
         rustup(args.out, list_of(args.hosts, env["RUST_HOSTS"]), env)
     elif args.command == "assets":
         assets(args.out, args.folder)
+    elif args.command == "missing":
+        print("\n".join(missing(args.folder, json.loads(args.release.read_text() or "{}"))))
     elif args.command == "stable":
         print(stable(env))
     else:
